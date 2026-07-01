@@ -6,6 +6,7 @@ Primary: OpenAI GPT-4o-mini. Fallback: Google Cloud Translation API.
 
 import os
 import re
+import asyncio
 import logging
 import html
 from typing import Optional
@@ -24,7 +25,7 @@ from telegram.ext import (
 # Configuration
 # ---------------------------------------------------------------------------
 
-TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+# TELEGRAM_BOT_TOKEN is read in main() so the module stays importable (e.g. tests).
 # Google credentials are loaded automatically from GOOGLE_APPLICATION_CREDENTIALS
 # or from the GOOGLE_CREDENTIALS_JSON env var (see below).
 
@@ -32,6 +33,7 @@ LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 MIN_MESSAGE_LENGTH = int(os.environ.get("MIN_MESSAGE_LENGTH", "2"))
 COOLDOWN_SECONDS = float(os.environ.get("COOLDOWN_SECONDS", "1.0"))
 ENABLE_ENGLISH_TO_BURMESE = os.environ.get("ENABLE_EN_TO_MY", "true").lower() == "true"
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5.4")
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -64,7 +66,7 @@ def translate_with_openai(text: str, target_lang: str) -> tuple[Optional[str], O
     try:
         client = get_openai_client()
         response = client.chat.completions.create(
-            model="gpt-5.4",
+            model=OPENAI_MODEL,
             messages=[
                 {
                     "role": "system",
@@ -77,7 +79,10 @@ def translate_with_openai(text: str, target_lang: str) -> tuple[Optional[str], O
             ],
             max_completion_tokens=1000,
         )
-        return response.choices[0].message.content.strip(), None
+        content = response.choices[0].message.content
+        if not content:
+            return None, "OpenAI returned empty content"
+        return content.strip(), None
     except Exception as e:
         logger.exception("OpenAI translation failed for target=%s", target_lang)
         return None, str(e)
@@ -272,12 +277,12 @@ async def cmd_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # Test MY → EN
     sample_my = "မင်္ဂလာပါ"
-    openai_en, openai_err = translate_with_openai(sample_my, "en")
+    openai_en, openai_err = await asyncio.to_thread(translate_with_openai, sample_my, "en")
     if openai_en:
         results.append(f"✅ OpenAI MY→EN: '{sample_my}' → '{openai_en}'")
     else:
         results.append(f"❌ OpenAI MY→EN failed: {openai_err}")
-        google_en = translate_with_google(sample_my, "en")
+        google_en = await asyncio.to_thread(translate_with_google, sample_my, "en")
         if google_en:
             results.append(f"✅ Google fallback MY→EN: '{sample_my}' → '{google_en}'")
         else:
@@ -286,12 +291,12 @@ async def cmd_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # Test EN → MY
     if ENABLE_ENGLISH_TO_BURMESE:
         sample_en = "Hello"
-        openai_my, openai_err2 = translate_with_openai(sample_en, "my")
+        openai_my, openai_err2 = await asyncio.to_thread(translate_with_openai, sample_en, "my")
         if openai_my:
             results.append(f"✅ OpenAI EN→MY: '{sample_en}' → '{openai_my}'")
         else:
             results.append(f"❌ OpenAI EN→MY failed: {openai_err2}")
-            google_my = translate_with_google(sample_en, "my")
+            google_my = await asyncio.to_thread(translate_with_google, sample_en, "my")
             if google_my:
                 results.append(f"✅ Google fallback EN→MY: '{sample_en}' → '{google_my}'")
             else:
@@ -344,7 +349,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         logger.debug("Cooldown active for chat %s – skipping.", chat_id)
         return
 
-    translated = translate_text(text, target)
+    # translate_text uses blocking (sync) HTTP clients; run off the event loop
+    # so one translation doesn't freeze the bot for every other chat.
+    translated = await asyncio.to_thread(translate_text, text, target)
     if translated is None:
         logger.error("Translation returned None for chat %s, target=%s", chat_id, target)
         await message.reply_text("⚠️ Translation failed — check Railway logs and Google credentials.")
@@ -372,7 +379,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 def main() -> None:
     logger.info("Starting Burmese-English Translator Bot …")
 
-    app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+    app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).build()
 
     # Register commands
     app.add_handler(CommandHandler("start", cmd_start))
