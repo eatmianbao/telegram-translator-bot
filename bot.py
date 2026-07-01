@@ -1,7 +1,7 @@
 """
 Burmese-English Telegram Translator Bot
 Automatically translates Burmese↔English in group chats.
-Primary: OpenAI GPT-4o-mini. Fallback: Google Cloud Translation API.
+Primary: OpenAI API (model set via OPENAI_MODEL). Fallback: Google Cloud Translation API.
 """
 
 import os
